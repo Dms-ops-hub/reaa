@@ -1,4 +1,4 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import zlib from 'zlib';
 import { getGeminiClient, GEMINI_CHAT_MODEL, GEMINI_FALLBACK_MODEL } from '@/lib/gemini';
 import { executeRAGRetrieval } from '@/lib/rag/engine';
@@ -6,6 +6,8 @@ import { buildRAGPrompt, KRERA_SYSTEM_PROMPT } from '@/lib/rag/prompts';
 import { getStatutoryLexiconDirective } from '@/lib/rag/lexicon';
 import { runAgenticSql, KRERA_SQL_TOOL } from '@/lib/supabase-service';
 import { ChatRequestPayload } from '@/types/chat';
+import { createClient } from '@/utils/supabase/server';
+import { consumeUserQueryQuota } from '@/lib/quota-service';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -58,6 +60,39 @@ function extractTextFromPdfBuffer(buffer: Buffer): string {
 
 export async function POST(req: NextRequest) {
   try {
+    const supabaseAuth = createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabaseAuth.auth.getUser();
+
+    if (authError || !user) {
+      return NextResponse.json(
+        { error: 'Please sign in to use REAA Advisory AI.', code: 'UNAUTHORIZED' },
+        { status: 401 }
+      );
+    }
+
+    const quota = await consumeUserQueryQuota(user.id);
+    if (!quota.allowed) {
+      const retryAfterSeconds = quota.resetAt
+        ? Math.max(1, Math.ceil((new Date(quota.resetAt).getTime() - Date.now()) / 1000))
+        : 86400;
+      return NextResponse.json(
+        {
+          error: 'Daily query limit reached (5/5). Your quota resets 24 hours after your last query.',
+          code: 'RATE_LIMIT_EXCEEDED',
+          quota,
+        },
+        {
+          status: 429,
+          headers: {
+            'Retry-After': String(retryAfterSeconds),
+          },
+        }
+      );
+    }
+
     const contentType = req.headers.get('content-type') || '';
     let messageList: any[] = [];
     let message = '';
@@ -164,6 +199,8 @@ export async function POST(req: NextRequest) {
         };
 
         try {
+          safeSend('quota', quota);
+
           // Process attached PDF files into base64 inline parts and extracted text
           const inlinePdfParts: { inlineData: { data: string; mimeType: string } }[] = [];
           const documentSections: string[] = [];
@@ -503,6 +540,9 @@ At the very end of your response, provide exactly 2 to 3 contextual follow-up qu
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
+        'X-Quota-Remaining': String(quota.remaining),
+        'X-Quota-Limit': String(quota.limit),
+        'X-Quota-Reset': quota.resetAt || '',
       },
     });
   } catch (error: any) {

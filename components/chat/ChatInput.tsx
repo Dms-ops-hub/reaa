@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect, KeyboardEvent } from 'react';
 import { Send, Square, Sparkles, Mic, MicOff, Languages, Paperclip, FileText, X } from 'lucide-react';
 import { ReraNamespace } from '@/types/rera';
+import { QuotaStatus } from '@/types/chat';
 import { useSpeechToText } from '@/hooks/useSpeechToText';
 
 interface ChatInputProps {
@@ -17,6 +18,7 @@ interface ChatInputProps {
   isSubmitting?: boolean;
   statusText?: string;
   prefilledPrompt?: { text: string; id: number } | null;
+  quota?: QuotaStatus | null;
 }
 
 export const ChatInput = React.memo(function ChatInput({
@@ -26,6 +28,7 @@ export const ChatInput = React.memo(function ChatInput({
   isSubmitting = false,
   statusText,
   prefilledPrompt,
+  quota,
 }: ChatInputProps) {
   const [input, setInput] = useState('');
   const [selectedLang, setSelectedLang] = useState('en-IN');
@@ -35,6 +38,22 @@ export const ChatInput = React.memo(function ChatInput({
   const baseTextRef = useRef('');
 
   const isBusy = isStreaming || isSubmitting;
+  const isQuotaExceeded = Boolean(quota && quota.remaining <= 0);
+
+  const formattedResetTime = React.useMemo(() => {
+    if (!quota?.resetAt) return '';
+    try {
+      const d = new Date(quota.resetAt);
+      const now = new Date();
+      const isToday = d.toDateString() === now.toDateString();
+      const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      return isToday
+        ? `today at ${timeStr}`
+        : `on ${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} at ${timeStr}`;
+    } catch {
+      return '';
+    }
+  }, [quota?.resetAt]);
 
   const {
     isListening,
@@ -212,7 +231,9 @@ export const ChatInput = React.memo(function ChatInput({
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSubmit();
+      if (!isQuotaExceeded) {
+        handleSubmit();
+      }
     }
   };
 
@@ -220,7 +241,7 @@ export const ChatInput = React.memo(function ChatInput({
     if (isListening) {
       stopListening();
     }
-    if ((!input.trim() && attachments.length === 0) || isBusy) return;
+    if ((!input.trim() && attachments.length === 0) || isBusy || isQuotaExceeded) return;
     const textToSend =
       input.trim() ||
       (attachments.length === 1
@@ -331,6 +352,18 @@ export const ChatInput = React.memo(function ChatInput({
           ? 'border-red-500 ring-1 ring-red-500/50'
           : 'border-neutral-400 focus-within:border-neutral-600'
       }`}>
+        {/* Quota Exceeded Banner */}
+        {isQuotaExceeded && (
+          <div className="flex items-center justify-between px-3.5 py-2 bg-amber-500/10 border-b border-amber-500/20 rounded-t-2xl text-[11px] text-amber-900 font-sans">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-amber-500 flex-shrink-0" />
+              <span className="font-medium">
+                Daily query limit reached (5/5). Your quota resets {formattedResetTime || 'in 24 hours'}.
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Status Indicator Pill if actively streaming */}
         {isStreaming && statusText && (
           <div className="flex items-center gap-2 px-3.5 py-1.5 bg-neutral-300 border-b border-neutral-400 rounded-t-2xl text-[11px] text-neutral-800 font-mono">
@@ -374,11 +407,13 @@ export const ChatInput = React.memo(function ChatInput({
             ref={textareaRef}
             rows={1}
             value={input}
-            disabled={isBusy}
+            disabled={isBusy || isQuotaExceeded}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={
-              isBusy
+              isQuotaExceeded
+                ? `Daily query limit reached (5/5). Quota resets ${formattedResetTime || 'in 24 hours'}.`
+                : isBusy
                 ? 'Consulting K-RERA databases and generating response...'
                 : isListening
                 ? selectedLang === 'kn-IN'
@@ -489,6 +524,26 @@ export const ChatInput = React.memo(function ChatInput({
               </button>
             )}
 
+            {/* Quota Badge */}
+            {quota && (
+              <span
+                className={`text-[11px] font-mono px-2 sm:px-2.5 py-1 rounded-full border transition-colors select-none ${
+                  isQuotaExceeded
+                    ? 'bg-amber-100 border-amber-300 text-amber-900 font-semibold'
+                    : quota.remaining <= 1
+                    ? 'bg-amber-50 border-amber-300 text-amber-800'
+                    : 'bg-neutral-300/80 border-neutral-400 text-neutral-700'
+                }`}
+                title={
+                  quota.resetAt
+                    ? `Quota resets ${formattedResetTime || 'in 24 hours'}`
+                    : '5 queries per 24 hours'
+                }
+              >
+                {quota.remaining} / {quota.limit} left
+              </span>
+            )}
+
             {isStreaming ? (
               <button
                 type="button"
@@ -502,9 +557,9 @@ export const ChatInput = React.memo(function ChatInput({
               <button
                 type="button"
                 onClick={handleSubmit}
-                disabled={(!input.trim() && attachments.length === 0) || isBusy}
+                disabled={(!input.trim() && attachments.length === 0) || isBusy || isQuotaExceeded}
                 className="p-2 sm:p-2.5 rounded-full bg-neutral-800 hover:bg-neutral-900 text-neutral-50 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed shadow-sm"
-                title="Send inquiry"
+                title={isQuotaExceeded ? `Daily query limit reached (5/5). Resets ${formattedResetTime || 'in 24 hours'}` : 'Send inquiry'}
               >
                 <Send className="w-4 h-4" />
               </button>

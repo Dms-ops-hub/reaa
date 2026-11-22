@@ -34,8 +34,16 @@ export interface Conversation {
   activeNamespaces?: ReraNamespace[];
 }
 
+export interface QuotaStatus {
+  allowed: boolean;
+  used: number;
+  remaining: number;
+  limit: number;
+  resetAt: string | null;
+}
+
 export interface StreamEventData {
-  event: 'routing' | 'citations' | 'token' | 'status' | 'suggestions' | 'error' | 'done';
+  event: 'routing' | 'citations' | 'token' | 'status' | 'suggestions' | 'error' | 'done' | 'quota';
   data?: {
     routedNamespaces?: ReraNamespace[];
     reasoning?: string;
@@ -45,6 +53,7 @@ export interface StreamEventData {
     statusText?: string;
     message?: string;
     error?: string;
+    quota?: QuotaStatus;
   };
 }
 

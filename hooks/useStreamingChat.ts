@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { Message, StreamStatus } from '@/types/chat';
+import { Message, StreamStatus, QuotaStatus } from '@/types/chat';
 import { ReraNamespace } from '@/types/rera';
 import { generateId, extractSuggestionsFromContent } from '@/lib/utils';
 import { createClient } from '@/utils/supabase/client';
@@ -30,9 +30,30 @@ export function useStreamingChat({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [statusText, setStatusText] = useState<string>('');
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [quota, setQuota] = useState<QuotaStatus | null>(null);
 
   const isSubmittingRef = useRef<boolean>(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  const refreshQuota = useCallback(async () => {
+    if (!user) {
+      setQuota(null);
+      return;
+    }
+    try {
+      const res = await fetch('/api/quota');
+      if (res.ok) {
+        const data = await res.json();
+        setQuota(data);
+      }
+    } catch (err) {
+      console.warn('Failed to fetch user quota:', err);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    refreshQuota();
+  }, [refreshQuota]);
 
   // Cleanup abort controller on unmount
   useEffect(() => {
@@ -280,6 +301,9 @@ export function useStreamingChat({
 
         if (!response.ok) {
           const errorJson = await response.json().catch(() => ({}));
+          if (errorJson.quota) {
+            setQuota(errorJson.quota);
+          }
           throw new Error(errorJson.message || errorJson.error || `HTTP error ${response.status}`);
         }
 
@@ -345,7 +369,11 @@ export function useStreamingChat({
             }
 
             // Process Standard SSE Events
-            if (eventType === 'status') {
+            if (eventType === 'quota') {
+              if (eventData && typeof eventData.remaining === 'number') {
+                setQuota(eventData as QuotaStatus);
+              }
+            } else if (eventType === 'status') {
               if (eventData.statusText) {
                 setStatusText(eventData.statusText);
               }
@@ -490,5 +518,7 @@ export function useStreamingChat({
     isSubmitting,
     statusText,
     streamError,
+    quota,
+    refreshQuota,
   };
 }

@@ -84,6 +84,7 @@ export default function ChatPage() {
     isStreaming,
     isSubmitting,
     statusText,
+    quota,
   } = useStreamingChat({
     activeConversationId,
     activeIdRef,
@@ -140,6 +141,7 @@ export default function ChatPage() {
             isSubmitting={isSubmitting}
             statusText={statusText}
             prefilledPrompt={prefilledPrompt}
+            quota={quota}
           />
         </footer>
       </div>
