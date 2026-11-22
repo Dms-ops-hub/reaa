@@ -350,12 +350,12 @@ is harmless.
 ## Costs (roughly, per month)
 
 - Container registry Basic: about **US$5**.
-- The app is always on (`MIN_REPLICAS=1`), so nobody waits for it to start:
-  about **US$12** at 0.5 vCPU / 1 GiB when mostly idle (about US$18 at
-  0.75 vCPU / 1.5 GiB, the size to use if many people attach PDFs at the
-  same time), up to about US$0.05 per hour more while busy. Setting
-  `MIN_REPLICAS=0` lets it sleep when unused (much cheaper, but the first
-  visit after a quiet spell waits ~10–30 s).
+- The app sleeps when unused (`MIN_REPLICAS=0`), so it costs close to
+  nothing while idle and about US$0.05 per hour while busy; the first visit
+  after a quiet spell waits ~10–30 s while it starts. Always on
+  (`MIN_REPLICAS=1`) would be about **US$12** a month at 0.5 vCPU / 1 GiB
+  (about US$18 at 0.75 vCPU / 1.5 GiB, the size to use if many people attach
+  PDFs at the same time), with no wait.
 - Logs: pennies.
 - Azure's monthly free Container Apps allowance is shared by all apps in the
   subscription, so it may already be used up by the others.
