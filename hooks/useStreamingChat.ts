@@ -6,6 +6,7 @@ import { ReraNamespace } from '@/types/rera';
 import { generateId, extractSuggestionsFromContent } from '@/lib/utils';
 import { createClient } from '@/utils/supabase/client';
 import { User } from '@supabase/supabase-js';
+import { validatePdfSelection } from '@/lib/upload-limits';
 
 interface UseStreamingChatProps {
   activeConversationId: string | null;
@@ -91,6 +92,15 @@ export function useStreamingChat({
         : [];
 
       if (!cleanContent && fileList.length === 0) return;
+
+      if (fileList.length > 0) {
+        const validation = validatePdfSelection(fileList);
+        if (!validation.valid) {
+          const err = validation.error || 'Invalid file selection.';
+          setStreamError(err);
+          return;
+        }
+      }
 
       // Strict lock: Prevent double-execution
       if (isSubmittingRef.current || isStreaming) {

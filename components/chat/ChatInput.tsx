@@ -5,6 +5,14 @@ import { Send, Square, Sparkles, Mic, MicOff, Languages, Paperclip, FileText, X 
 import { ReraNamespace } from '@/types/rera';
 import { QuotaStatus } from '@/types/chat';
 import { useSpeechToText } from '@/hooks/useSpeechToText';
+import {
+  MAX_UPLOAD_FILES,
+  MAX_FILE_SIZE_BYTES,
+  MAX_TOTAL_UPLOAD_BYTES,
+  MAX_FILE_SIZE_MB,
+  MAX_TOTAL_UPLOAD_MB,
+  validatePdfSelection,
+} from '@/lib/upload-limits';
 
 interface ChatInputProps {
   onSendMessage: (
@@ -86,64 +94,50 @@ export const ChatInput = React.memo(function ChatInput({
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files ? Array.from(e.target.files) : [];
-    if (!files.length) return;
+    const pickedFiles = e.target.files ? Array.from(e.target.files) : [];
+    if (!pickedFiles.length) return;
 
-    const MAX_FILES = 5;
-    const MAX_FILE_SIZE = 6 * 1024 * 1024; // 6MB
-
-    const availableSlots = MAX_FILES - attachments.length;
+    const availableSlots = MAX_UPLOAD_FILES - attachments.length;
     if (availableSlots <= 0) {
-      alert(`Maximum limit reached: You can attach at most ${MAX_FILES} PDF documents.`);
+      alert(
+        `Maximum limit reached: You can attach at most ${MAX_UPLOAD_FILES} PDF documents (up to ${MAX_FILE_SIZE_MB} MB each, ${MAX_TOTAL_UPLOAD_MB} MB total).`
+      );
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
-    const validNewFiles: File[] = [];
-    let rejectedSlotsCount = 0;
-    let sizeError = false;
-    let typeError = false;
+    const nonDuplicates = pickedFiles.filter(
+      (picked) =>
+        !attachments.some(
+          (existing) => existing.name === picked.name && existing.size === picked.size
+        )
+    );
 
-    for (const file of files) {
-      const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-      if (!isPdf) {
-        typeError = true;
-        continue;
-      }
-
-      if (file.size > MAX_FILE_SIZE) {
-        sizeError = true;
-        continue;
-      }
-
-      // Check duplicate within existing attachments or current batch
-      const isDuplicate =
-        attachments.some((existing) => existing.name === file.name && existing.size === file.size) ||
-        validNewFiles.some((existing) => existing.name === file.name && existing.size === file.size);
-      if (isDuplicate) {
-        continue;
-      }
-
-      if (validNewFiles.length < availableSlots) {
-        validNewFiles.push(file);
-      } else {
-        rejectedSlotsCount++;
-      }
+    if (nonDuplicates.length === 0) {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
     }
 
-    if (typeError) {
-      alert('Only PDF documents are supported for document analysis.');
-    }
-    if (sizeError) {
-      alert('One or more files exceeded the 6MB limit and were not attached.');
-    }
-    if (rejectedSlotsCount > 0) {
-      alert(`Only ${availableSlots} file(s) were attached to stay within the ${MAX_FILES}-PDF limit.`);
+    if (attachments.length + nonDuplicates.length > MAX_UPLOAD_FILES) {
+      alert(
+        `Maximum limit reached: You can attach at most ${MAX_UPLOAD_FILES} PDF documents. Only ${availableSlots} slot(s) available.`
+      );
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
     }
 
-    if (validNewFiles.length > 0) {
-      setAttachments((prev) => [...prev, ...validNewFiles]);
+    const candidateList = [...attachments, ...nonDuplicates];
+    const validation = validatePdfSelection(candidateList);
+    if (!validation.valid) {
+      alert(
+        validation.error ||
+          `Maximum ${MAX_UPLOAD_FILES} PDFs allowed (up to ${MAX_FILE_SIZE_MB} MB each, ${MAX_TOTAL_UPLOAD_MB} MB total).`
+      );
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
     }
+
+    setAttachments(candidateList);
 
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
@@ -307,7 +301,7 @@ export const ChatInput = React.memo(function ChatInput({
       {attachments.length > 0 && (
         <div className="flex items-center gap-2 overflow-x-auto pb-1 mb-2 no-scrollbar animate-fade-in">
           <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-neutral-300 border border-neutral-400 text-[10px] text-neutral-700 font-mono shrink-0">
-            <span>{attachments.length}/5 PDFs</span>
+            <span>{attachments.length}/{MAX_UPLOAD_FILES} PDFs (Max {MAX_TOTAL_UPLOAD_MB} MB)</span>
           </div>
           {attachments.map((file, idx) => (
             <div
@@ -424,7 +418,7 @@ export const ChatInput = React.memo(function ChatInput({
                 : attachments.length === 1
                 ? `Ask questions about ${attachments[0].name} or press send to analyze...`
                 : attachments.length > 1
-                ? `Ask questions about the ${attachments.length} attached PDFs or press send to analyze...`
+                ? `Ask questions about the ${attachments.length} attached PDFs (Max ${MAX_TOTAL_UPLOAD_MB} MB) or press send to analyze...`
                 : selectedLang === 'kn-IN'
                 ? 'K-RERA ಅಥವಾ ರಿಯಲ್ ಎಸ್ಟೇಟ್ ಬಗ್ಗೆ ಕನ್ನಡದಲ್ಲಿ ಕೇಳಿ...'
                 : selectedLang === 'hi-IN'
@@ -441,7 +435,7 @@ export const ChatInput = React.memo(function ChatInput({
               ref={fileInputRef}
               type="file"
               multiple
-              accept="application/pdf"
+              accept="application/pdf,.pdf"
               hidden
               onChange={handleFileChange}
             />
@@ -450,18 +444,18 @@ export const ChatInput = React.memo(function ChatInput({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              disabled={isBusy || attachments.length >= 5}
+              disabled={isBusy || attachments.length >= MAX_UPLOAD_FILES}
               className={`relative p-2 sm:p-2.5 rounded-full transition-all duration-200 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
                 attachments.length > 0
                   ? 'bg-neutral-300 text-neutral-800 border border-neutral-400 shadow-sm'
                   : 'text-neutral-500 hover:text-neutral-800 hover:bg-neutral-300'
               }`}
               title={
-                attachments.length >= 5
-                  ? 'Maximum 5 PDFs attached'
+                attachments.length >= MAX_UPLOAD_FILES
+                  ? `Maximum ${MAX_UPLOAD_FILES} PDFs attached`
                   : attachments.length > 0
-                  ? `${attachments.length}/5 PDFs attached (Click to add more)`
-                  : 'Attach up to 5 PDFs (Max 6MB each)'
+                  ? `${attachments.length}/${MAX_UPLOAD_FILES} PDFs attached (Click to add more)`
+                  : `Max ${MAX_UPLOAD_FILES} PDFs (up to ${MAX_FILE_SIZE_MB} MB each, ${MAX_TOTAL_UPLOAD_MB} MB total)`
               }
               aria-label="Attach PDF"
             >

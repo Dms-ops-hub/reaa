@@ -8,6 +8,14 @@ import { runAgenticSql, KRERA_SQL_TOOL } from '@/lib/supabase-service';
 import { ChatRequestPayload } from '@/types/chat';
 import { createClient } from '@/utils/supabase/server';
 import { consumeUserQueryQuota } from '@/lib/quota-service';
+import {
+  MAX_UPLOAD_FILES,
+  MAX_FILE_SIZE_BYTES,
+  MAX_TOTAL_UPLOAD_BYTES,
+  MAX_FILE_SIZE_MB,
+  MAX_TOTAL_UPLOAD_MB,
+  isPdfBuffer,
+} from '@/lib/upload-limits';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -73,26 +81,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const quota = await consumeUserQueryQuota(user.id);
-    if (!quota.allowed) {
-      const retryAfterSeconds = quota.resetAt
-        ? Math.max(1, Math.ceil((new Date(quota.resetAt).getTime() - Date.now()) / 1000))
-        : 86400;
-      return NextResponse.json(
-        {
-          error: 'Daily query limit reached (5/5). Your quota resets 24 hours after your last query.',
-          code: 'RATE_LIMIT_EXCEEDED',
-          quota,
-        },
-        {
-          status: 429,
-          headers: {
-            'Retry-After': String(retryAfterSeconds),
-          },
-        }
-      );
-    }
-
     const contentType = req.headers.get('content-type') || '';
     let messageList: any[] = [];
     let message = '';
@@ -136,6 +124,77 @@ export async function POST(req: NextRequest) {
       language = body.language || 'en-IN';
       fileUrl = body.fileUrl;
       fileUrls = body.fileUrls || (fileUrl ? [fileUrl] : []);
+    }
+
+    const totalFilesCount =
+      files.length > 0 ? files.length : fileUrls.length > 0 ? fileUrls.length : fileUrl ? 1 : 0;
+    if (totalFilesCount > MAX_UPLOAD_FILES) {
+      return NextResponse.json(
+        {
+          error: `Maximum ${MAX_UPLOAD_FILES} PDFs allowed. You attached ${totalFilesCount} documents.`,
+          code: 'BAD_REQUEST',
+        },
+        { status: 400 }
+      );
+    }
+
+    if (files.length > 0) {
+      let combinedBytes = 0;
+      for (const file of files) {
+        const isPdfExt = file.name.toLowerCase().endsWith('.pdf');
+        const isPdfMime = file.type === 'application/pdf';
+        if (!isPdfExt && !isPdfMime) {
+          return NextResponse.json(
+            {
+              error: `Only PDF files are supported. "${file.name}" is not a valid PDF document.`,
+              code: 'BAD_REQUEST',
+            },
+            { status: 400 }
+          );
+        }
+
+        if (file.size > MAX_FILE_SIZE_BYTES) {
+          return NextResponse.json(
+            {
+              error: `"${file.name}" exceeds the maximum limit of ${MAX_FILE_SIZE_MB} MB per file.`,
+              code: 'PAYLOAD_TOO_LARGE',
+            },
+            { status: 413 }
+          );
+        }
+
+        combinedBytes += file.size;
+      }
+
+      if (combinedBytes > MAX_TOTAL_UPLOAD_BYTES) {
+        return NextResponse.json(
+          {
+            error: `Combined file size exceeds the maximum limit of ${MAX_TOTAL_UPLOAD_MB} MB (${(combinedBytes / (1024 * 1024)).toFixed(2)} MB attached).`,
+            code: 'PAYLOAD_TOO_LARGE',
+          },
+          { status: 413 }
+        );
+      }
+    }
+
+    const quota = await consumeUserQueryQuota(user.id);
+    if (!quota.allowed) {
+      const retryAfterSeconds = quota.resetAt
+        ? Math.max(1, Math.ceil((new Date(quota.resetAt).getTime() - Date.now()) / 1000))
+        : 86400;
+      return NextResponse.json(
+        {
+          error: 'Daily query limit reached (5/5). Your quota resets 24 hours after your last query.',
+          code: 'RATE_LIMIT_EXCEEDED',
+          quota,
+        },
+        {
+          status: 429,
+          headers: {
+            'Retry-After': String(retryAfterSeconds),
+          },
+        }
+      );
     }
 
     // Formulate Statutory Language Directive based on selected consultation language
@@ -217,6 +276,9 @@ export async function POST(req: NextRequest) {
               try {
                 const arrayBuffer = await file.arrayBuffer();
                 const buffer = Buffer.from(arrayBuffer);
+                if (!isPdfBuffer(buffer)) {
+                  throw new Error(`"${file.name}" does not contain a valid PDF signature (%PDF-).`);
+                }
                 const base64Data = buffer.toString('base64');
 
                 inlinePdfParts.push({
@@ -255,6 +317,12 @@ export async function POST(req: NextRequest) {
                 if (pdfRes.ok) {
                   const arrayBuffer = await pdfRes.arrayBuffer();
                   const buffer = Buffer.from(arrayBuffer);
+                  if (buffer.length > MAX_FILE_SIZE_BYTES) {
+                    throw new Error(`File from ${url} exceeds maximum limit of ${MAX_FILE_SIZE_MB} MB.`);
+                  }
+                  if (!isPdfBuffer(buffer)) {
+                    throw new Error(`File from ${url} does not contain a valid PDF signature (%PDF-).`);
+                  }
                   const base64Data = buffer.toString('base64');
                   inlinePdfParts.push({
                     inlineData: {
