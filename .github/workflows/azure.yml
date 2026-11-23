@@ -1,11 +1,9 @@
-# Build the image (Next.js website + API in one container), push it to this
-# project's Azure registry and roll it out to the container app. Settings
-# (secrets, env vars, size) are never touched here: deploy/azure.sh owns them.
-# The public website build settings come from WEB_ENV_* in the config file.
+# Builds this app's image and uploads it to its repository in the shared Azure
+# registry (purvashared82aaf9d4.azurecr.io/reaa). It does NOT deploy:
+# RishabhWDB/purva-platform does, usually within 5-15 minutes, and holds the
+# app's settings. This repo's Azure identity can only upload images.
 #
-# All values come from deploy/azure-deploy.conf (no GitHub variables or
-# secrets). Until deploy/azure.sh and deploy/github-setup.sh have filled it
-# in, this workflow finishes quietly with a notice.
+# All values come from deploy/azure-deploy.conf (no GitHub variables or secrets).
 name: Deploy to Azure
 
 on:
@@ -71,7 +69,7 @@ jobs:
           missing=""
           for k in app sub tenant client acr; do [ -n "${!k}" ] || missing="$missing $k"; done
           if [ -n "$missing" ]; then
-            echo "::notice::Azure isn't set up yet (empty in $conf:$missing). Run deploy/azure.sh and deploy/github-setup.sh (see deploy/AZURE.md). Skipping."
+            echo "::notice::Azure isn't set up yet (empty in $conf:$missing). Ask the Azure platform owner (see deploy/AZURE.md). Skipping."
             echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           guid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
@@ -92,7 +90,7 @@ jobs:
           for req in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY; do
             v="$(grep -m1 "^$req=" "$RUNNER_TEMP/build-args" | cut -d= -f2- || true)"
             if [ -z "$v" ]; then
-              echo "::error::WEB_ENV_$req is empty in $conf. deploy/azure.sh fills it from .env.azure (see deploy/AZURE.md); the website can't sign anyone in without it."
+              echo "::error::WEB_ENV_$req is empty in $conf. It must hold the public Supabase value (never the secret key); the website can't sign anyone in without it."
               exit 1
             fi
           done
@@ -137,55 +135,13 @@ jobs:
           az acr login --name "$ACR"
           docker push "$IMAGE"
 
-      - name: Roll out the new image
+      - name: Hand over to purva-platform (it deploys the image)
         if: steps.conf.outputs.ready == 'true'
         env:
-          APP: ${{ steps.conf.outputs.app }}
-          IMAGE: ${{ steps.conf.outputs.image }}
-        run: az containerapp update --name "$APP" --resource-group "$APP" --image "$IMAGE" -o none
-
-      - name: Wait until the new revision is ready and healthy (up to 5 minutes)
-        if: steps.conf.outputs.ready == 'true'
-        env:
-          APP: ${{ steps.conf.outputs.app }}
-          IMAGE: ${{ steps.conf.outputs.image }}
-          HEALTH: ${{ steps.conf.outputs.health }}
-          SBURL: ${{ steps.conf.outputs.sburl }}
+          UPLOADED: ${{ steps.conf.outputs.image }}
         run: |
-          set -uo pipefail
-          deadline=$(( $(date +%s) + 300 ))
-          while :; do
-            j="$(az containerapp show --name "$APP" --resource-group "$APP" -o json 2>/dev/null || echo '{}')"
-            latest="$(echo "$j" | jq -r '.properties.latestRevisionName // ""')"
-            ready="$(echo "$j" | jq -r '.properties.latestReadyRevisionName // ""')"
-            cur_image="$(echo "$j" | jq -r '.properties.template.containers[0].image // ""')"
-            fqdn="$(echo "$j" | jq -r '.properties.configuration.ingress.fqdn // ""')"
-            code=000
-            if [ -n "$latest" ] && [ "$latest" = "$ready" ] && [ "$cur_image" = "$IMAGE" ] && [ -n "$fqdn" ]; then
-              code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "https://$fqdn$HEALTH" || true)"
-              if [ "$code" = 200 ]; then
-                echo "Revision $latest is ready and https://$fqdn$HEALTH answers 200."
-                # The website parts: hashed files served, a missing one is 404,
-                # and the browser code has the Supabase address built in.
-                page="$(curl -s --max-time 20 "https://$fqdn/login" || true)"
-                found=0
-                for js in $(printf '%s' "$page" | grep -oE '/_next/static/[^"]+\.js' | sort -u); do
-                  if curl -s --max-time 20 "https://$fqdn$js" | grep -qF "$SBURL"; then found=1; break; fi
-                done
-                missing="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "https://$fqdn/_next/static/chunks/missing-0000000000.js" || true)"
-                if [ "$found" != 1 ]; then echo "::error::The website's JavaScript doesn't contain $SBURL (WEB_ENV_NEXT_PUBLIC_SUPABASE_URL)."; exit 1; fi
-                if [ "$missing" != 404 ]; then echo "::error::A missing /_next/static file answered $missing instead of 404."; exit 1; fi
-                echo "### Deployed \`$IMAGE\` to https://$fqdn" >> "$GITHUB_STEP_SUMMARY"
-                exit 0
-              fi
-            fi
-            echo "waiting: latest=$latest ready=$ready health=$code"
-            if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::Revision $latest did not become ready and healthy within 5 minutes."
-              az containerapp revision show --name "$APP" --resource-group "$APP" --revision "$latest" \
-                --query "{state:properties.runningState, health:properties.healthState, details:properties.runningStateDetails}" -o json || true
-              az containerapp logs show --name "$APP" --resource-group "$APP" --revision "$latest" --tail 50 --type console 2>/dev/null || true
-              exit 1
-            fi
-            sleep 10
-          done
+          echo "::notice::Uploaded $UPLOADED. RishabhWDB/purva-platform deploys it, usually within 5-15 minutes."
+          {
+            echo "### Uploaded \`$UPLOADED\`"
+            echo "Goes live within about 5-15 minutes: https://github.com/RishabhWDB/purva-platform/actions"
+          } >> "$GITHUB_STEP_SUMMARY"
