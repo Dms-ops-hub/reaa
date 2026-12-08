@@ -1,4 +1,5 @@
 import { getGeminiClient, GEMINI_CHAT_MODEL } from '@/lib/gemini';
+import { isAzureFoundryEnabled, azureFoundryChatCompletion } from '@/lib/azure-foundry';
 import { queryPineconeNamespace } from '@/lib/pinecone';
 import { getAstraLinksCollection } from '@/lib/astra/client';
 import { generateEmbedding } from './embeddings';
@@ -543,6 +544,36 @@ export async function analyzeQueryAndRoute(query: string): Promise<QueryRouteAna
   }
 
   // 3. Fallback to Dynamic LLM Routing or Comprehensive Namespaces
+  if (isAzureFoundryEnabled()) {
+    try {
+      const completion = await azureFoundryChatCompletion({
+        systemPrompt: QUERY_ROUTING_SYSTEM_PROMPT,
+        messages: [{ role: 'user', content: `User Query: "${query}"` }],
+        temperature: 0.1,
+      });
+
+      const responseText = completion.content || '';
+      const cleanJson = responseText.replace(/```json\s*|```\s*$/gi, '').trim();
+      const parsed = JSON.parse(cleanJson);
+
+      if (parsed && Array.isArray(parsed.targetNamespaces) && parsed.targetNamespaces.length > 0) {
+        const validNamespaces: ReraNamespace[] = parsed.targetNamespaces.filter((ns: string) =>
+          ['rera-legal', 'rera-litigation', 'rera-complaints', 'rera-projects', 'rera-links', 'supabase-sql'].includes(ns)
+        );
+
+        if (validNamespaces.length > 0) {
+          return {
+            targetNamespaces: validNamespaces,
+            reasoning: parsed.reasoning || 'Automated classification based on legal concepts and question intent.',
+            keyLegalConcepts: parsed.keyLegalConcepts || [],
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('Azure Foundry query routing fallback to heuristic analysis:', err);
+    }
+  }
+
   const client = getGeminiClient();
 
   if (client) {

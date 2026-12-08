@@ -9,6 +9,13 @@ import { ChatRequestPayload } from '@/types/chat';
 import { createClient } from '@/utils/supabase/server';
 import { consumeUserQueryQuota } from '@/lib/quota-service';
 import {
+  isAzureFoundryEnabled,
+  azureFoundryChatCompletion,
+  azureFoundryChatStream,
+  getAzureFoundryModel,
+  AzureFoundryMessage,
+} from '@/lib/azure-foundry';
+import {
   MAX_UPLOAD_FILES,
   MAX_FILE_SIZE_BYTES,
   MAX_TOTAL_UPLOAD_BYTES,
@@ -392,7 +399,164 @@ ${combinedDocs}
 
           let streamCompleted = false;
 
-          if (gemini) {
+          if (isAzureFoundryEnabled()) {
+            if (inlinePdfParts.length > 0) {
+              if (!gemini) {
+                safeSend('error', {
+                  type: 'error',
+                  message: `PDF attachments require a multimodal LLM. Azure Foundry model (${getAzureFoundryModel()}) is text-only. Please remove attachments or switch LLM_PROVIDER to gemini.`,
+                });
+                streamCompleted = true;
+              }
+            } else {
+              try {
+                const systemInstruction =
+                  KRERA_SYSTEM_PROMPT + (languageInstruction ? `\n\n${languageInstruction}` : '');
+                const azureMessages: AzureFoundryMessage[] = [];
+                const history = messageList
+                  .slice(0, -1)
+                  .slice(-4)
+                  .filter((msg) => typeof msg.content === 'string' && msg.content.trim().length > 0);
+
+                for (const msg of history) {
+                  azureMessages.push({
+                    role: msg.role === 'user' ? 'user' : 'assistant',
+                    content: msg.content,
+                  });
+                }
+
+                const validPromptText =
+                  typeof ragPrompt === 'string' && ragPrompt.trim().length > 0
+                    ? ragPrompt
+                    : userQuery || 'Explain K-RERA provisions';
+
+                azureMessages.push({
+                  role: 'user',
+                  content: validPromptText,
+                });
+
+                let tokensEmitted = 0;
+
+                const initialCompletion = await azureFoundryChatCompletion({
+                  systemPrompt: systemInstruction,
+                  messages: azureMessages,
+                  tools: [KRERA_SQL_TOOL],
+                  temperature: 0.1,
+                  signal: req.signal,
+                });
+
+                if (initialCompletion.toolCalls && initialCompletion.toolCalls.length > 0) {
+                  const call = initialCompletion.toolCalls[0];
+                  if (call.name === 'query_krera_sql_database') {
+                    const sqlQuery = call.args.sql_query || call.args.query || '';
+                    console.log('[DEBUG AZURE_FOUNDRY SQL GENERATED]:', sqlQuery);
+                    safeSend('status', {
+                      statusText: 'Executing statistical database query on PostgreSQL...',
+                    });
+
+                    const sqlResult = await runAgenticSql(sqlQuery);
+
+                    const assistantToolMessage: AzureFoundryMessage = {
+                      role: 'assistant',
+                      content: null,
+                      tool_calls: [
+                        {
+                          id: call.id,
+                          type: 'function',
+                          function: {
+                            name: call.name,
+                            arguments: JSON.stringify(call.args),
+                          },
+                        },
+                      ],
+                    };
+
+                    const toolResultMessage: AzureFoundryMessage = {
+                      role: 'tool',
+                      tool_call_id: call.id,
+                      content: JSON.stringify(
+                        sqlResult.data && Array.isArray(sqlResult.data) && sqlResult.data.length > 0
+                          ? sqlResult.data
+                          : sqlResult.error
+                          ? { error: sqlResult.error }
+                          : []
+                      ),
+                    };
+
+                    const stage4Messages: AzureFoundryMessage[] = [
+                      ...azureMessages,
+                      assistantToolMessage,
+                      toolResultMessage,
+                    ];
+
+                    safeSend('status', {
+                      statusText: 'Synthesizing verified legal advisory opinion with Azure Foundry...',
+                    });
+
+                    const streamGen = azureFoundryChatStream({
+                      systemPrompt: systemInstruction,
+                      messages: stage4Messages,
+                      temperature: 0.2,
+                      signal: req.signal,
+                    });
+
+                    for await (const chunk of streamGen) {
+                      if (chunk) {
+                        safeSend('token', { text: chunk });
+                        tokensEmitted++;
+                      }
+                    }
+
+                    if (tokensEmitted > 0) {
+                      streamCompleted = true;
+                    }
+                  }
+                }
+
+                if (!streamCompleted) {
+                  if (initialCompletion.content && initialCompletion.content.trim().length > 0) {
+                    const textToEmit = initialCompletion.content;
+                    const chunkSize = 35;
+                    for (let i = 0; i < textToEmit.length; i += chunkSize) {
+                      safeSend('token', { text: textToEmit.slice(i, i + chunkSize) });
+                      tokensEmitted++;
+                      await new Promise((r) => setTimeout(r, 8));
+                    }
+                    streamCompleted = true;
+                  } else {
+                    safeSend('status', {
+                      statusText: 'Synthesizing verified legal advisory opinion with Azure Foundry...',
+                    });
+
+                    const streamGen = azureFoundryChatStream({
+                      systemPrompt: systemInstruction,
+                      messages: azureMessages,
+                      temperature: 0.2,
+                      signal: req.signal,
+                    });
+
+                    for await (const chunk of streamGen) {
+                      if (chunk) {
+                        safeSend('token', { text: chunk });
+                        tokensEmitted++;
+                      }
+                    }
+
+                    if (tokensEmitted > 0) {
+                      streamCompleted = true;
+                    }
+                  }
+                }
+              } catch (azureErr: any) {
+                console.warn(
+                  'Azure Foundry execution error, falling back to Gemini cascade:',
+                  azureErr.message || azureErr
+                );
+              }
+            }
+          }
+
+          if (gemini && !streamCompleted) {
             // Models to try in cascade
             const candidateModels = [
               GEMINI_CHAT_MODEL,
