@@ -1,9 +1,12 @@
-# Builds this app's image and uploads it to its repository in the shared Azure
-# registry (purvashared82aaf9d4.azurecr.io/reaa). It does NOT deploy:
-# RishabhWDB/purva-platform does, usually within 5-15 minutes, and holds the
-# app's settings. This repo's Azure identity can only upload images.
+# Builds this app's image and uploads it to its repository in the Azure registry. It
+# does NOT deploy: the platform repo does, usually within 5-15 minutes, and holds the
+# app's settings.
 #
-# All values come from deploy/azure-deploy.conf (no GitHub variables or secrets).
+# Signing in to the registry, one of two ways:
+# - Actions variable AZURE_ACR_USER set: a registry token that can only upload to this
+#   app's repository (variables AZURE_ACR, AZURE_ACR_USER, AZURE_APP and secret
+#   AZURE_ACR_PASSWORD, all set by the platform repo: scripts/account.sh teams).
+# - otherwise: OIDC as this repo's Azure identity, as set up before (values in deploy/azure-deploy.conf).
 name: Deploy to Azure
 
 on:
@@ -50,6 +53,10 @@ jobs:
       - name: Read deploy/azure-deploy.conf
         id: conf
         shell: bash
+        env:
+          CO_USER: ${{ vars.AZURE_ACR_USER }}
+          CO_ACR: ${{ vars.AZURE_ACR }}
+          CO_APP: ${{ vars.AZURE_APP }}
         run: |
           set -euo pipefail
           conf=deploy/azure-deploy.conf
@@ -61,13 +68,19 @@ jobs:
           }
           app="$(get APP_NAME)"; sub="$(get AZURE_SUBSCRIPTION_ID)"; tenant="$(get AZURE_TENANT_ID)"
           client="$(get AZURE_CLIENT_ID)"; acr="$(get ACR_NAME)"; health="$(get HEALTH_PATH)"
+          login=oidc
+          if [ -n "${CO_USER:-}" ]; then
+            # Registry token from this repo's Actions settings (company setup)
+            login=token; acr="$CO_ACR"; app="${CO_APP:-$app}"
+          fi
 
           if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
             echo "::notice::Deploys run only from main (this is ${GITHUB_REF}); skipping."
             echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           missing=""
-          for k in app sub tenant client acr; do [ -n "${!k}" ] || missing="$missing $k"; done
+          need="app sub tenant client acr"; [ "$login" = oidc ] || need="app acr"
+          for k in $need; do [ -n "${!k}" ] || missing="$missing $k"; done
           if [ -n "$missing" ]; then
             echo "::notice::Azure isn't set up yet (empty in $conf:$missing). Ask the Azure platform owner (see deploy/AZURE.md). Skipping."
             echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0
@@ -75,7 +88,7 @@ jobs:
           guid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
           echo "$app" | grep -Eq '^[a-z][a-z0-9-]{0,31}$' || { echo "::error::bad APP_NAME"; exit 1; }
           echo "$acr" | grep -Eq '^[a-z0-9]{5,50}$' || { echo "::error::bad ACR_NAME"; exit 1; }
-          for v in "$sub" "$tenant" "$client"; do echo "$v" | grep -Eq "$guid" || { echo "::error::bad ID in $conf"; exit 1; }; done
+          [ "$login" = token ] || for v in "$sub" "$tenant" "$client"; do echo "$v" | grep -Eq "$guid" || { echo "::error::bad ID in $conf"; exit 1; }; done
           case "$health" in /*) ;; *) health=/ ;; esac
 
           # Website build settings: WEB_ENV_<NAME>=value -> --build-arg <NAME>=value.
@@ -97,6 +110,7 @@ jobs:
 
           {
             echo "ready=true"
+            echo "login=$login"
             echo "app=$app"
             echo "sub=$sub"
             echo "tenant=$tenant"
@@ -108,7 +122,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Sign in to Azure (OIDC, no stored secret)
-        if: steps.conf.outputs.ready == 'true'
+        if: steps.conf.outputs.ready == 'true' && steps.conf.outputs.login == 'oidc'
         uses: azure/login@v3
         with:
           client-id: ${{ steps.conf.outputs.client }}
@@ -128,20 +142,28 @@ jobs:
       - name: Push image
         if: steps.conf.outputs.ready == 'true'
         env:
+          LOGIN: ${{ steps.conf.outputs.login }}
+          ACR_USER: ${{ vars.AZURE_ACR_USER }}
+          ACR_PASSWORD: ${{ secrets.AZURE_ACR_PASSWORD }}
           ACR: ${{ steps.conf.outputs.acr }}
           IMAGE: ${{ steps.conf.outputs.image }}
         run: |
-          az extension add --name containerapp --upgrade --yes --only-show-errors
-          az acr login --name "$ACR"
+          if [ "$LOGIN" = token ]; then
+            printf '%s' "$ACR_PASSWORD" | docker login "$ACR.azurecr.io" --username "$ACR_USER" --password-stdin
+          else
+            az extension add --name containerapp --upgrade --yes --only-show-errors
+            az acr login --name "$ACR"
+          fi
           docker push "$IMAGE"
 
-      - name: Hand over to purva-platform (it deploys the image)
+      - name: Hand over to the platform repo (it deploys the image)
         if: steps.conf.outputs.ready == 'true'
         env:
           UPLOADED: ${{ steps.conf.outputs.image }}
+          PLATFORM: ${{ vars.AZURE_ACR_USER != '' && format('{0}/platform', github.repository_owner) || 'RishabhWDB/purva-platform' }}
         run: |
-          echo "::notice::Uploaded $UPLOADED. RishabhWDB/purva-platform deploys it, usually within 5-15 minutes."
+          echo "::notice::Uploaded $UPLOADED. $PLATFORM deploys it, usually within 5-15 minutes."
           {
             echo "### Uploaded \`$UPLOADED\`"
-            echo "Goes live within about 5-15 minutes: https://github.com/RishabhWDB/purva-platform/actions"
+            echo "Goes live within about 5-15 minutes: https://github.com/$PLATFORM/actions"
           } >> "$GITHUB_STEP_SUMMARY"
