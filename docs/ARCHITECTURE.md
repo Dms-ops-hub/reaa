@@ -41,6 +41,11 @@ flowchart LR
 | `lib/quota-service.ts` | 5 questions per person |
 | `hooks/useChatSession.ts` | Saves and loads chats (browser and Supabase) |
 | `hooks/useStreamingChat.ts` | Sends questions and reads the streamed answer |
+| `hooks/use-liquid-stream.ts` | Shows the streamed answer smoothly, letter by letter |
+| `hooks/useSpeechToText.ts` | Dictation with the browser's speech recognition |
+| `components/chat/EmptyState.tsx` | Start page of a new chat with suggested questions |
+| `lib/utils.ts` | Small helpers: IDs, dates, suggestions taken from an answer |
+| `temp_ingestion/`, `temp_astra_ingestion/`, `temp_supabase_ingestion/` | One-off scripts that loaded the data. Not part of the app |
 | `middleware.ts` | Refreshes the sign-in and sends visitors to `/login` |
 | `deploy/` | Dockerfile and a small redirect fix for hosting outside Vercel |
 
