@@ -16,7 +16,7 @@ REAA is a chat assistant for Karnataka real estate law (K-RERA). People ask abou
 2. [When the AI fails, a prewritten answer is shown as if it were real](BUGS.md#bug-2), including fixed project costs.
 3. [When the search service fails, unrelated records are shown as sources](BUGS.md#bug-3).
 4. [The app names the wrong complaint forms and the wrong interest rule](BUGS.md#bug-4).
-5. [Legal questions containing "account" go to the statistics database](BUGS.md#bug-5).
+5. [Half of the everyday legal questions never reach the law](BUGS.md#bug-5). "What happens in case the builder delays?" only searches court cases.
 6. [A failed search is reported as "no documents" or "no complaints"](BUGS.md#bug-6).
 
 ## How this was written

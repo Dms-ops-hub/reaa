@@ -2,7 +2,7 @@
 
 Line numbers are for commit `32d3157`. The bugs are sorted by how much they matter.
 
-7 high, 15 medium, 7 low.
+7 high, 15 medium, 8 low.
 
 Entries marked *tested* were reproduced by running the app's own code on a test page or in Node, with stand-ins for the sign-in, the databases and the AI models. The others were found by reading the code.
 
@@ -12,7 +12,7 @@ Entries marked *tested* were reproduced by running the app's own code on a test 
 | [2](#bug-2) | High | When the AI fails, a prewritten answer is shown as if it were real |
 | [3](#bug-3) | High | When the search service fails, unrelated records are shown as sources |
 | [4](#bug-4) | High | The app names the wrong complaint forms and the wrong interest rule |
-| [5](#bug-5) | High | Legal questions containing "account" go to the statistics database |
+| [5](#bug-5) | High | Half of the everyday legal questions never reach the law |
 | [6](#bug-6) | High | A failed search is reported as "no documents" or "no complaints" |
 | [7](#bug-7) | High | Project names with brackets never find their documents |
 | [8](#bug-8) | Medium | A broken stream adds a second answer after the first half |
@@ -37,6 +37,7 @@ Entries marked *tested* were reproduced by running the app's own code on a test 
 | [27](#bug-27) | Low | Attachment names disappear on another device |
 | [28](#bug-28) | Low | Continuing a shared chat adds it to every account used in the browser |
 | [29](#bug-29) | Low | Internal text of the AI can slip into an answer |
+| [30](#bug-30) | Low | The site has no icon |
 
 <a id="bug-1"></a>
 ## 1. The "New Consultation" button at the top empties the whole page
@@ -94,22 +95,30 @@ The letters M and N are used in the rules of other places. In the app they are w
 **Fix:** let a lawyer check the forms and rule numbers against the official gazette, keep them in one place, and correct all 46 lines that mention these forms.
 
 <a id="bug-5"></a>
-## 5. Legal questions containing "account" go to the statistics database
+## 5. Half of the everyday legal questions never reach the law
 
-**Where:** `lib/rag/lexicon.ts:369` (word list), `lib/rag/engine.ts:378-385` and `419-444`
+**Where:** `lib/rag/lexicon.ts:369` (word list), `lib/rag/engine.ts:171-385`, `419-444`, `464-560`
 
-*Tested.* The router looks for "statistics" words such as `count`. It checks whether the letters appear anywhere, so "ac**count**", "dis**count**" and "ac**count**able" all match. This check comes before the legal check.
+*Tested* with the real sorting code and 27 typical questions of a home buyer. For 13 of them the legal store is not searched at all:
 
-| Question | Goes to |
-|---|---|
-| What is the 70% escrow account rule? | Statistics database and projects, not the law |
-| How do I file a complaint, and what is the total fee? | Statistics database and complaints, not the law |
-| Can I get a discount on the brochure? | Statistics database and projects |
-| What is the maximum advance payment allowed? | Statistics database (matches `maximum`) |
+| Question | Searched instead | Because of |
+|---|---|---|
+| What happens in case the builder delays possession? | Court cases only | "case" |
+| In case of cancellation, how much can the builder deduct? | Statistics and court cases | "how much" |
+| How much interest will the builder pay for delay? | Statistics and projects | "how much" |
+| How much advance can a builder take? | Statistics and projects | "how much" |
+| How many days does the builder have to fix defects? | Statistics and projects | "how many" |
+| What is the maximum penalty for a promoter? | Statistics and projects | "maximum" |
+| What is carpet area? | Projects only | "carpet area" |
+| Is the staircase included in carpet area? | Court cases and projects | "stair**case**" |
+| Is the courtyard part of the carpet area? | Court cases and projects | "**court**yard" |
+| What is the 70% escrow account rule? | Statistics and projects | "ac**count**" |
 
-The legal store is then not searched at all, and the built-in legal note about escrow is skipped too. When Gemini answers, it is also forced to write a database query (lines 582-588 of the chat route). The same letter matching affects other lists: "showcase" counts as a court `case`, "LinkedIn" as a document `link`.
+Two rules cause this. A word on a list is found anywhere in the text, also inside other words. And when only one list matches, the search is "strictly locked" to that store. The check for statistics comes first, before the legal check.
 
-**Fix:** match whole words. For questions with both statistics and legal words, search the legal store as well.
+The built-in legal notes, for example about the 10 % limit for advance payments, are skipped too. When Gemini answers, it is also forced to write a database query (lines 582-588 of the chat route). So the answer comes from the memory of the AI, or from unrelated court cases, without a legal source.
+
+**Fix:** search the legal store for every question that does not name a project or a complaint number. Match whole words, take "case" off the court list ("court case" is enough), and use statistics only when a question also contains a word such as "projects" or "complaints".
 
 <a id="bug-6"></a>
 ## 6. A failed search is reported as "no documents" or "no complaints"
@@ -340,3 +349,12 @@ After copying a shared chat, the page writes the copy into every saved chat list
 *Tested.* The Azure model can send its thinking between marks such as `<|channel|>`. The app removes it, but only if the two characters `<|` arrive together. If a piece ends with `<` and the next begins with `|`, the thinking is shown as part of the answer. This should be rare.
 
 **Fix:** hold back a single `<` at the end of a piece until the next one arrives.
+
+<a id="bug-30"></a>
+## 30. The site has no icon
+
+**Where:** `app/layout.tsx:41`
+
+The page asks for `/favicon.ico`, but the file is not in the repository. Browsers show an empty icon in the tab, and each visit causes an error 404.
+
+**Fix:** put an icon into `public/`.
